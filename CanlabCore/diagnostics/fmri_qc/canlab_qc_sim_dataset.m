@@ -41,6 +41,7 @@ function B = canlab_qc_sim_dataset(outdir, varargin)
 %          - 'duplicated_onsets': the model holds every event twice
 %          - 'extra_volumes': the image has 5 volumes more than the model and the physio
 %          - 'censored_trial': spike regressors cover most of one trial
+%          - 'scan_ended': the scan stops 8 s after the last pain onset, so that trial's response is cut short
 %          - 'motion_trial': a nuisance regressor resembles one trial's response
 %          - 'bad_whitening': whitening makes the run's regressors almost identical
 %
@@ -66,7 +67,7 @@ function B = canlab_qc_sim_dataset(outdir, varargin)
 % Parse inputs
 % -------------------------------------------------------------------------
 known = {'restart', 'late_cut', 'log_offset', 'log_drift', 'mispaired_rows', 'swapped_labels', 'shifted_ratings', 'missing_ratings', 'missing_onset', ...
-    'empty_events', 'stale_model', 'duplicated_onsets', 'extra_volumes', 'censored_trial', 'motion_trial', 'bad_whitening'};
+    'empty_events', 'stale_model', 'duplicated_onsets', 'extra_volumes', 'censored_trial', 'scan_ended', 'motion_trial', 'bad_whitening'};
 p = inputParser;
 p.addRequired('outdir', @(x) ischar(x) || isstring(x));
 p.addParameter('faults', {}, @(x) isempty(x) || all(ismember(cellstr(x), known)));
@@ -85,7 +86,7 @@ rows = cell(0, 6);  B.spm_files = {};
 for s = 1:2
     sub = sprintf('sub-%02d', s);
     fdir = fullfile(B.bids_dir, sub, 'func');  mkdir(fdir);
-    S = struct('ons', {}, 'lab', {}, 'dur', {}, 'faults', {}, 'scan', {});
+    S = struct('ons', {}, 'lab', {}, 'dur', {}, 'faults', {}, 'scan', {}, 'nvol', {});
     evf = cell(2, 1);
     for r = 1:2
         f = {};  if s == 2 && r == 2, f = faults; end
@@ -99,6 +100,7 @@ for s = 1:2
         ons = reshape([t, t + 11]', [], 1);  lab = reshape([cond, rlab]', [], 1);
         dur = repmat([6; 3], ntr, 1);
         val = nan(2 * ntr, 1);  val(2:2:end) = round(100 * rand(rs, ntr, 1), 1);
+        nvr = nvol;  if has('scan_ended'), nvr = floor(t(end) / TR) + 8; end      % the scan was stopped early
 
         % ---- stimulus log: the program's own clock ----
         lon = ons + .004 * randn(rs, numel(ons), 1);
@@ -108,7 +110,7 @@ for s = 1:2
         writetable(lg, logf);
 
         % ---- physio, and onsets measured from it ----
-        n = nvol * TR * fs;  x = (0:n - 1)' / fs;
+        n = nvr * TR * fs;  x = (0:n - 1)' / fs;
         P = [sin(2 * pi * 1.1 * x), sin(2 * pi * .25 * x), 5 * (mod(round(x * fs), TR * fs) < 2)];
         eon = ons;
         if has('restart')
@@ -122,7 +124,7 @@ for s = 1:2
         put_json(fullfile(fdir, [stem '_physio.json']), struct('SamplingFrequency', fs, 'StartTime', 0, 'Columns', {{'cardiac', 'respiratory', 'trigger'}}));
 
         % ---- image: header and zeros only ----
-        nv = nvol + 5 * has('extra_volumes');
+        nv = nvr + 5 * has('extra_volumes');
         put_nifti(fullfile(fdir, [stem '_bold.nii']), nv, TR);
         if s == 1, gzip(fullfile(fdir, [stem '_bold.nii']));  delete(fullfile(fdir, [stem '_bold.nii'])); end
         put_json(fullfile(fdir, [stem '_bold.json']), struct('RepetitionTime', TR, 'TaskName', 'pain'));
@@ -142,7 +144,7 @@ for s = 1:2
         put_events(evf{r}, E);
 
         mon = eon;  if has('stale_model'), mon = eon - 2; end
-        S(r) = struct('ons', mon, 'lab', lab, 'dur', dur, 'faults', {f}, 'scan', sprintf('/data/derivatives/%s/func/%s_desc-preproc_bold.nii', sub, stem));
+        S(r) = struct('ons', mon, 'lab', lab, 'dur', dur, 'faults', {f}, 'scan', sprintf('/data/derivatives/%s/func/%s_desc-preproc_bold.nii', sub, stem), 'nvol', nvr);
         rows(end + 1, :) = {sprintf('%02d', s), 'pain', r, logf, 'trigger', NaN}; %#ok<AGROW>
         if s == 2 && r == 2
             B.faulty = struct('events_file', evf{r}, 'log_file', logf, 'physio_file', [pf '.gz'], 'spm_file', '', 'model_events', {{}}, 'run_index', 2);
@@ -151,7 +153,7 @@ for s = 1:2
     end
 
     % ---- single-trial model ----
-    SPM = make_spm(S, nvol, TR, rs); %#ok<NASGU>
+    SPM = make_spm(S, TR, rs);
     mdir = fullfile(B.models_dir, sub, 'pain_singletrial');  mkdir(mdir);
     B.spm_files{s, 1} = fullfile(mdir, 'SPM.mat');
     if s == 1, save(B.spm_files{s}, 'SPM', '-v7'); else, save(B.spm_files{s}, 'SPM', '-v7.3'); end
@@ -165,12 +167,13 @@ end
 
 
 % -------------------------------------------------------------------------
-function SPM = make_spm(S, nvol, TR, rs)
-dt = .1;  h = hrf(dt);
+function SPM = make_spm(S, TR, rs)
+xBF = struct('UNITS', 'secs', 'dt', TR / 16, 'T', 16, 'T0', 8, 'order', 1);  xBF.bf = hrf(xBF.dt);
 X = [];  names = {};  Xw = [];
 nr = numel(S);  blocks = cell(nr, 1);  wblocks = blocks;
 for r = 1:nr
     has = @(x) any(strcmp(S(r).faults, x));
+    nvol = S(r).nvol;
     U = struct('name', {}, 'ons', {}, 'dur', {});
     ispain = startsWith(S(r).lab, "pain");  rep = 1 + has('duplicated_onsets');
     for c = ["pain_high", "pain_low"]
@@ -184,13 +187,11 @@ for r = 1:nr
     end
     nu = numel(U);  x = zeros(nvol, nu);
     for u = 1:nu
-        b = zeros(nvol * TR / dt, 1);
-        for e = 1:numel(U(u).ons), k = round(U(u).ons(e) / dt) + (1:round(U(u).dur(e) / dt));  k = k(k >= 1 & k <= numel(b));  b(k) = b(k) + 1; end
-        y = conv(b, h);  x(:, u) = y(1 + round((0:nvol - 1) * TR / dt));
+        y = qc_full_response(U(u), xBF, TR, nvol);  x(:, u) = y(1:nvol);           % as SPM builds it
     end
 
     M = filter(ones(5, 1) / 5, 1, randn(rs, nvol, 6));
-    sp = [2 298];
+    sp = [2 nvol - 2];
     if has('censored_trial'), v = find(x(:, 5) > .1 * max(x(:, 5)));  sp = unique([sp v(1:round(.7 * numel(v)))']); end
     if has('motion_trial'), M(:, 1) = x(:, 8) / max(x(:, 8)) + .12 * randn(rs, nvol, 1); end
     K = eye(nvol);  N = [M K(:, sp)];  N = N - mean(N, 1);
@@ -204,7 +205,7 @@ for r = 1:nr
     end
     wblocks{r} = w;
 
-    SPM.Sess(r) = struct('row', (r - 1) * nvol + (1:nvol), 'col', size(X, 2) + (1:nu + size(N, 2)), 'U', U, 'C', struct('C', N, 'name', {cell(1, size(N, 2))}));
+    SPM.Sess(r) = struct('row', size(X, 1) + (1:nvol), 'col', size(X, 2) + (1:nu + size(N, 2)), 'U', U, 'C', struct('C', N, 'name', {cell(1, size(N, 2))}));
     X = blkdiag(X, blocks{r});
     names = [names, cellfun(@(z) sprintf('Sn(%d) %s*bf(1)', r, z{1}), {U.name}, 'UniformOutput', false), ...
         arrayfun(@(z) sprintf('Sn(%d) R%d', r, z), 1:size(N, 2), 'UniformOutput', false)]; %#ok<AGROW>
@@ -218,9 +219,9 @@ for r = 1:nr
     names{end + 1} = sprintf('Sn(%d) constant', r); %#ok<AGROW>
 end
 SPM.xX = struct('X', X, 'name', {names}, 'iB', nc + (1:nr), 'xKXs', struct('X', Xw));
-SPM.nscan = repmat(nvol, 1, nr);
-SPM.xBF = struct('UNITS', 'secs', 'order', 1);
-P = {};  for r = 1:nr, P = [P; arrayfun(@(v) sprintf('%s,%d', S(r).scan, v), (1:nvol)', 'UniformOutput', false)]; end %#ok<AGROW>
+SPM.nscan = [S.nvol];
+SPM.xBF = xBF;
+P = {};  for r = 1:nr, P = [P; arrayfun(@(v) sprintf('%s,%d', S(r).scan, v), (1:S(r).nvol)', 'UniformOutput', false)]; end %#ok<AGROW>
 SPM.xY = struct('P', char(P), 'RT', TR);
 end
 

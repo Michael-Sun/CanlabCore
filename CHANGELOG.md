@@ -9,8 +9,8 @@ All notable changes to CanlabCore are documented in this file.
 - **New: `canlab_fmri_qc`** checks the timing, events files and SPM first-level models of a BIDS dataset in one call,
   and writes a report. Read-only. Each check is also a function: `canlab_qc_events`, `canlab_qc_log_timing`,
   `canlab_qc_physio`, `canlab_qc_acq_restarts`, `canlab_qc_model`, `canlab_qc_trials`.
-- Single trials are marked exclude (at least half of the response censored, or whitened VIF > 10), caution (raw
-  VIF > 2.5) or ok, with a likely cause and a suggestion.
+- Single trials are marked exclude (at least half of the response censored or missing after the scan ended, or
+  whitened VIF > 10), caution (raw VIF > 2.5) or ok, with a likely cause and a suggestion.
 - How-to: `docs/workflows/fmri_qc_howto.md`. Script: `canlab_fmri_qc_workflow.m`.
   Tests: `Unit_tests/diagnostics/canlab_test_fmri_qc.m`.
 - **New: `canlab_savefig`** saves a figure as PDF, SVG and PNG in one call.

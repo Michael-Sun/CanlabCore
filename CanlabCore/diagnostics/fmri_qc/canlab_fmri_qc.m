@@ -63,7 +63,8 @@ function QC = canlab_fmri_qc(bids_dir, varargin)
 %        Default {'events', 'log', 'pulses', 'restarts', 'model', 'trials'}.
 %
 %   **'censor_cutoff', [scalar]:**
-%        Exclude a trial when at least this share of the volumes its response covers is censored. Default 0.5.
+%        Exclude a trial when at least this share of the volumes its response covers is censored, or missing
+%        because the scan ended first. Default 0.5.
 %
 %   **'vif_cutoff', [scalar]:**
 %        Exclude a trial when its whitened VIF is above this. Default 10.

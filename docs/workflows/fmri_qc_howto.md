@@ -70,13 +70,17 @@ If your setup has a known trigger latency, give it as `'log_offset', 0.08` (seco
 
 The rule uses only the design.
 
-- **Exclude**: at least half of the volumes that the response covers are censored, or the whitened VIF is above 10.
+- **Exclude**: at least half of the volumes that the response covers are censored or missing, or the whitened VIF is above 10.
+  Missing volumes are those the response would have covered after the scan ended (`n_missing` in `QC.trials`), so a
+  trial cut short by an early stop is excluded although its VIF can look normal. To count them, each trial's regressor
+  is rebuilt from its onset, duration and `SPM.xBF` and continued past the end of the run.
 - **Caution**: the raw VIF is above 2.5. The trial also gets a likely cause and a suggestion.
 - **ok**: neither.
 
 | Likely cause | Suggestion |
 |---|---|
 | censored volumes | Exclude; too little of the response was measured |
+| scan ended | Exclude; the scan stopped before the response ended |
 | spike regressors | Keep only if results hold without the trial |
 | motion or other nuisance regressors | Look for movement locked to the stimulus; use fewer nuisance regressors |
 | overlap with other events | Check for repeated or very close events; consider one model per trial (LSS) |

@@ -149,7 +149,7 @@ if height(T) > 0
     ex = T.status == "exclude";  ca = T.status == "caution";
     pr('\n## Single trials\n\n');
     pr(['Of %d trials, **%d should be excluded** (%.1f%%) and %d need caution (%.1f%%). The rule uses only the design, never the brain response.\n\n' ...
-        '- Exclude: at least %g%% of the volumes the response covers are censored, or the whitened VIF is above %g.\n' ...
+        '- Exclude: at least %g%% of the volumes the response covers are censored or missing (the scan ended first), or the whitened VIF is above %g.\n' ...
         '- Caution: the raw VIF is above %g, where many published studies drop trials.\n\n'], ...
         height(T), sum(ex), 100 * mean(ex), sum(ca), 100 * mean(ca), 100 * s.censor_cutoff, s.vif_cutoff, s.vif_caution);
     if any(ex | ca)
@@ -209,7 +209,7 @@ for k = 1:2
     yline(ax, cut(k), '--', sprintf('%s above %g', ln{k}, cut(k)), 'Color', col.(ln{k}), 'LabelHorizontalAlignment', 'right', 'FontSize', 8);
     xline(ax, s.censor_cutoff, '--', 'Color', col.exclude);
     set(ax, 'YScale', 'log', 'YLim', [.9 1300], 'YTick', [1 3 10 30 100 300 1000], 'XLim', [-.02 1.02], 'TickDir', 'out', 'FontSize', 9);
-    xlabel(ax, 'Share of covered volumes that are censored');  ylabel(ax, nm{k});
+    xlabel(ax, 'Share of covered volumes that are censored or missing');  ylabel(ax, nm{k});
     if k == 1, legend(ax, h, lg, 'Location', 'northwest', 'Box', 'off'); end
 end
 title(tl, sprintf('%d single trials', height(T)), 'FontSize', 10);

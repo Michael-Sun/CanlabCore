@@ -55,6 +55,7 @@ cases = {
     'duplicated_onsets', {'duplicated_onsets', 'identical_columns', 'exclude_trials'}
     'extra_volumes',     {'too_few_pulses', 'n_volumes_differ'}
     'censored_trial',    {'exclude_trials'}
+    'scan_ended',        {'after_scan_end', 'onset_after_end', 'scan_ended', 'exclude_trials'}
     'motion_trial',      {'caution_trials'}
     'bad_whitening',     {'whitening', 'exclude_trials'}
     };
@@ -164,6 +165,30 @@ tc.verifyGreaterThan(sum(T2.exclude), sum(T.exclude));
 end
 
 
+function test_volumes_after_the_scan_count_as_censored(tc)
+% The scan stops 8 s after the last pain onset: that trial's response is cut short
+B = canlab_qc_sim_dataset(newdir(tc), 'faults', {'scan_ended'});
+[T, F, R] = canlab_qc_trials(B.faulty.spm_file);
+cut = T.run_index == 2 & T.n_missing > 0;
+tc.verifyEqual(sum(cut), 1);
+tc.verifyFalse(any(isnan(T.n_missing)));                             % every regressor was rebuilt
+tc.verifyEqual(T.frac_censored, (T.n_censored + T.n_missing) ./ (T.n_covered + T.n_missing), 'AbsTol', 1e-12);
+tc.verifyTrue(T.exclude(cut));
+tc.verifyEqual(T.reason(cut), "scan ended");
+tc.verifyLessThan(T.VIF_whitened(cut), 10);                          % the VIF alone would keep it
+tc.verifyEqual(F.issue(F.run_index == 2)', ["scan_ended", "exclude_trials"]);
+tc.verifyEqual(R.n_cut_short', [0 1]);
+% the same trial when the full scan was acquired: nothing missing
+B0 = canlab_qc_sim_dataset(newdir(tc));  C = canlab_qc_trials(B0.faulty.spm_file);
+tc.verifyEqual(C.n_missing, zeros(height(C), 1));
+% without a basis function the rule still runs, says so and counts censored volumes only
+S = load(B.spm_files{1});  SPM = S.SPM;  SPM.xBF = rmfield(SPM.xBF, 'bf');
+[T0, F0] = canlab_qc_trials(SPM);
+tc.verifyTrue(all(isnan(T0.n_missing)));
+tc.verifyEqual(F0.issue, "no_rebuild");
+end
+
+
 function test_unestimated_model_uses_raw_vif(tc)
 B = canlab_qc_sim_dataset(newdir(tc));
 S = load(B.spm_files{1});  SPM = S.SPM;  SPM.xX = rmfield(SPM.xX, 'xKXs');
@@ -177,7 +202,7 @@ function test_hdf5_reader_matches_load(tc)
 B = canlab_qc_sim_dataset(newdir(tc));
 S = load(B.spm_files{2});
 a = canlab_qc_read_spm_design(B.spm_files{2});  b = canlab_qc_read_spm_design(S.SPM);
-for f = {'X', 'Xw', 'name', 'iB', 'nscan', 'RT', 'UNITS', 'Sess'}, tc.verifyEqual(a.(f{1}), b.(f{1}), f{1}); end
+for f = {'X', 'Xw', 'name', 'iB', 'nscan', 'RT', 'UNITS', 'xBF', 'Sess'}, tc.verifyEqual(a.(f{1}), b.(f{1}), f{1}); end
 end
 
 

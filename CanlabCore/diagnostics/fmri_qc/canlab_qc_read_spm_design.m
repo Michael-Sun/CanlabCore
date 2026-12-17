@@ -33,6 +33,8 @@ function d = canlab_qc_read_spm_design(SPM)
 %          - X, Xw: design matrix, and the filtered and whitened design SPM
 %            estimates with (SPM.xX.xKXs.X; [] if the model is not estimated)
 %          - name, iB, nscan, RT, UNITS
+%          - xBF: UNITS, dt, T, T0 and bf (first basis function only), as far as
+%            the file has them; used to rebuild responses past the end of the scan
 %          - Sess(k): row, col, ntask (number of task columns), U(i) with
 %            name, ons, dur; and scan (file name of the run's first volume)
 %          - file, datenum: path and modification time of the SPM.mat file
@@ -65,7 +67,11 @@ else
 end
 
 d = struct('X', full(SPM.xX.X), 'Xw', [], 'name', {cellstr(string(SPM.xX.name(:)))}, 'iB', SPM.xX.iB(:)', 'nscan', SPM.nscan(:)', ...
-    'RT', SPM.xY.RT, 'UNITS', SPM.xBF.UNITS, 'Sess', [], 'file', file, 'datenum', dn);
+    'RT', SPM.xY.RT, 'UNITS', SPM.xBF.UNITS, 'xBF', struct(), 'Sess', [], 'file', file, 'datenum', dn);
+for f = {'UNITS', 'dt', 'T', 'T0', 'bf'}
+    if isfield(SPM.xBF, f{1}), d.xBF.(f{1}) = SPM.xBF.(f{1}); end
+end
+if isfield(d.xBF, 'bf'), d.xBF.bf = full(d.xBF.bf(:, 1)); end
 if isfield(SPM.xX, 'xKXs') && isstruct(SPM.xX.xKXs) && isfield(SPM.xX.xKXs, 'X'), d.Xw = full(SPM.xX.xKXs.X); end
 
 for k = 1:numel(SPM.Sess)
@@ -96,7 +102,7 @@ function SPM = read_hdf5(file)
 spec.xX = struct('X', [], 'name', [], 'iB', [], 'xKXs', struct('X', []));
 spec.Sess = struct('row', [], 'col', [], 'U', struct('name', [], 'ons', [], 'dur', []), 'C', struct('C', []));
 spec.xY = struct('P', [], 'RT', []);
-spec.xBF = struct('UNITS', []);
+spec.xBF = struct('UNITS', [], 'dt', [], 'T', [], 'T0', [], 'bf', []);
 spec.nscan = [];
 fid = H5F.open(file, 'H5F_ACC_RDONLY', 'H5P_DEFAULT');
 c = onCleanup(@() H5F.close(fid));

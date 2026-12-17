@@ -9,7 +9,7 @@ function [T, F, R] = canlab_qc_trials(SPM, varargin)
 % The rule uses the design only. It never looks at a beta, a brain response or a rating.
 %
 %   - exclude: at least half of the volumes that the trial's response covers are
-%     censored, or its whitened VIF is above 10
+%     censored or missing (the scan ended first), or its whitened VIF is above 10
 %   - caution: the raw VIF is above 2.5, but the trial is not excluded. Most
 %     published single-trial studies drop trials at 2 to 5, most often 2.5
 %   - ok: neither
@@ -37,6 +37,13 @@ function [T, F, R] = canlab_qc_trials(SPM, varargin)
 % :Definitions (all within the trial's run):
 %
 %   - covered volumes: the raw regressor is above 10% of its peak ('cover_frac'), so the undershoot does not count
+%   - missing volumes: covered volumes after the last volume of the run, because the scan
+%     ended before the response did. They count as censored:
+%     frac_censored = (n_censored + n_missing) / (n_covered + n_missing). To count them, each
+%     trial's regressor is rebuilt from its onset, duration and the model's basis function
+%     (SPM.xBF), as SPM builds it, and continued past the end of the run. If the rebuilt
+%     regressor does not match the design (for example, the file has no basis function),
+%     n_missing is NaN and only censored volumes count
 %   - censored volume: it has its own spike regressor, that is, a nuisance column
 %     that differs from its most common value at exactly one volume
 %   - VIF = SS(x | run constant) / SS(x | every other column of the run), where SS(x | Z)
@@ -76,14 +83,14 @@ function [T, F, R] = canlab_qc_trials(SPM, varargin)
 %
 %   **T:**
 %        Table, one row per trial: run_index, regressor, condition, onset, beta_col, n_covered, n_censored,
-%        frac_censored, VIF_whitened, VIF_raw, VIF_raw_no_spikes, VIF_raw_task (other task columns only),
+%        n_missing, frac_censored, VIF_whitened, VIF_raw, VIF_raw_no_spikes, VIF_raw_task (other task columns only),
 %        identical_to, status, reason, suggestion, exclude.
 %
 %   **F:**
 %        Table of findings, per run.
 %
 %   **R:**
-%        Table, one row per run: trial counts, median VIFs, spikes, rank deficiency.
+%        Table, one row per run: trial counts, median VIFs, spikes, rank deficiency, trials cut short by the end of the scan.
 %
 % :Examples:
 % ::
@@ -117,6 +124,8 @@ o = p.Results;
 d = canlab_qc_read_spm_design(SPM);
 F = qc_finding();  T = table();  R = table();
 whitened = ~isempty(d.Xw);
+canbuild = isfield(d, 'xBF') && all(isfield(d.xBF, {'UNITS', 'dt', 'T', 'T0', 'bf'})) && ~isempty(d.xBF.bf);
+nofit = 0;                                                    % trials whose rebuilt regressor does not match the design
 
 for k = 1:numel(d.Sess)
     s = d.Sess(k);  row = s.row;  col = s.col;  nt = s.ntask;
@@ -177,14 +186,26 @@ for k = 1:numel(d.Sess)
     n = numel(it);
     medr = median(vr(it));  medw = median(vw(it));
     ill = whitened && n >= 5 && medw > o.vif_caution && medw > 2 * medr;          % the run's whitening, not its trials
-    [on, nc, nx] = deal(nan(n, 1));  [st, why, sug] = deal(strings(n, 1));
+    [on, nc, nx, nm] = deal(nan(n, 1));  [st, why, sug] = deal(strings(n, 1));
+    nv = numel(row);
     for i = 1:n
-        c = it(i);  x = X(:, c);  cov = x > o.cover_frac * max(x);
-        nc(i) = sum(cov);  nx(i) = sum(cov & cen);
+        c = it(i);  x = X(:, c);
         u = find(un == names(c), 1);
         if ~isempty(u), on(i) = s.U(u).ons(1);  if strcmpi(strtrim(d.UNITS), 'scans'), on(i) = on(i) * d.RT; end, end
+        xf = [];
+        if canbuild && ~isempty(u)
+            xf = qc_full_response(s.U(u), d.xBF, d.RT, nv);
+            if max(abs(xf(1:nv) - x)) > 1e-6 * max(abs(xf)), xf = [];  nofit = nofit + 1; end
+        end
+        if isempty(xf)
+            cov = x > o.cover_frac * max(x);
+        else
+            cf = xf > o.cover_frac * max(xf);  cov = cf(1:nv);  nm(i) = sum(cf(nv + 1:end));
+        end
+        nc(i) = sum(cov);  nx(i) = sum(cov & cen);
+        m0 = nm(i);  if isnan(m0), m0 = 0; end
         rule = vw(c);  if ~whitened, rule = vr(c); end
-        ec = nx(i) / nc(i) >= o.censor_cutoff;  ev = rule > o.vif_cutoff;
+        ec = (nx(i) + m0) / (nc(i) + m0) >= o.censor_cutoff;  ev = rule > o.vif_cutoff;
         st(i) = "ok";
         if vr(c) > o.vif_caution, st(i) = "caution"; end
         if ec || ev, st(i) = "exclude"; end
@@ -192,6 +213,9 @@ for k = 1:numel(d.Sess)
 
         if empty(c)
             why(i) = "outside the scan";  sug(i) = "The event starts after the last volume, or its onset is wrong.";
+        elseif ec && m0 > 0 && m0 >= nx(i)
+            why(i) = "scan ended";
+            sug(i) = sprintf('The scan stopped before the response ended: %d of %d covered volumes were never acquired. No model choice recovers it.', m0, nc(i) + m0);
         elseif twin(c) ~= ""
             why(i) = "identical regressor";  sug(i) = "Remove the repeated event and refit.";
         elseif ec
@@ -210,15 +234,20 @@ for k = 1:numel(d.Sess)
         end
     end
     if n > 0
-        T = [T; table(repmat(k, n, 1), names(it), regexprep(names(it), char(o.trial_regexp), ''), on, col(it)', nc, nx, nx ./ nc, vw(it), vr(it), vns(it), vt(it), ...
-            twin(it), st, why, sug, st == "exclude", 'VariableNames', {'run_index', 'regressor', 'condition', 'onset', 'beta_col', 'n_covered', 'n_censored', ...
+        m0 = nm;  m0(isnan(m0)) = 0;
+        T = [T; table(repmat(k, n, 1), names(it), regexprep(names(it), char(o.trial_regexp), ''), on, col(it)', nc, nx, nm, (nx + m0) ./ (nc + m0), vw(it), vr(it), vns(it), vt(it), ...
+            twin(it), st, why, sug, st == "exclude", 'VariableNames', {'run_index', 'regressor', 'condition', 'onset', 'beta_col', 'n_covered', 'n_censored', 'n_missing', ...
             'frac_censored', 'VIF_whitened', 'VIF_raw', 'VIF_raw_no_spikes', 'VIF_raw_task', 'identical_to', 'status', 'reason', 'suggestion', 'exclude'})]; %#ok<AGROW>
     end
-    nex = sum(st == "exclude");  nca = sum(st == "caution");
-    R = [R; table(k, n, nex, nca, medr, medw, ill, sum(isspike), mean(cen), def, npair, 'VariableNames', {'run_index', 'n_trials', 'n_exclude', 'n_caution', ...
-        'median_VIF_raw', 'median_VIF_whitened', 'whitening_problem', 'n_spikes', 'share_volumes_censored', 'rank_deficiency', 'n_identical_pairs'})]; %#ok<AGROW>
+    nex = sum(st == "exclude");  nca = sum(st == "caution");  ncut = sum(nm > 0);
+    R = [R; table(k, n, nex, nca, medr, medw, ill, sum(isspike), mean(cen), def, npair, ncut, 'VariableNames', {'run_index', 'n_trials', 'n_exclude', 'n_caution', ...
+        'median_VIF_raw', 'median_VIF_whitened', 'whitening_problem', 'n_spikes', 'share_volumes_censored', 'rank_deficiency', 'n_identical_pairs', 'n_cut_short'})]; %#ok<AGROW>
 
     % ---- findings for the run ----
+    if ncut > 0
+        F = [F; qc_finding('trials', 'warning', 'scan_ended', sprintf('Trials whose response the scan cut short: %d (%d volumes missing in all; the scan is %.1f s long).', ncut, sum(nm(nm > 0)), nv * d.RT), ...
+            'The missing volumes count as censored. Check whether the run was stopped early.', k)]; %#ok<AGROW>
+    end
     if ill
         sev = 'warning';  if medw > o.vif_cutoff, sev = 'fault'; end
         F = [F; qc_finding('trials', sev, 'whitening', sprintf('Whitened VIFs are high for the whole run (median %.3g), but raw VIFs are not (median %.3g).', medw, medr), ...
@@ -232,6 +261,13 @@ for k = 1:numel(d.Sess)
         F = [F; qc_finding('trials', 'warning', 'caution_trials', sprintf('%d of %d trials have a raw VIF above %g, where many papers drop trials (%s).', nca, n, o.vif_caution, counts(why(st == "caution"))), ...
             'Run the analysis with and without them. See QC.trials for each trial and its suggestion.', k)]; %#ok<AGROW>
     end
+end
+if ~canbuild && height(T) > 0
+    F = [F; qc_finding('trials', 'warning', 'no_rebuild', 'The model has no basis function (SPM.xBF.bf), so volumes missing after the end of the scan were not counted (n_missing is NaN).', ...
+        'Censored volumes are still counted. Check the trials near the end of each run by hand.')];
+elseif nofit > 0
+    F = [F; qc_finding('trials', 'warning', 'no_rebuild', sprintf('For %d trials the regressor rebuilt from the onsets and SPM.xBF did not match the design, so volumes missing after the scan were not counted (n_missing is NaN).', nofit), ...
+        'Parametric modulators, a Volterra model or a changed basis set can cause this. Censored volumes are still counted.')];
 end
 if ~whitened && height(T) > 0
     F = [F; qc_finding('trials', 'warning', 'not_estimated', 'The model is not estimated, so the rule used the raw VIF instead of the whitened one.', 'Run again after estimation.')];
